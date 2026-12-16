@@ -1,0 +1,20 @@
+// AAR 独立构建入口：只负责把 wrapper-android 的源码打成 AAR。
+// 不复制源码，通过 sourceSets 指回 ../../wrapper-android/src/main，避免两份源码漂移。
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = 'qjs-ultra-android'
+include ':quickjs'

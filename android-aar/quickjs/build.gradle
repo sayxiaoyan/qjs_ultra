@@ -1,0 +1,80 @@
+plugins {
+    id 'com.android.library'
+}
+
+// ---- 可覆盖参数（workflow 通过 -P 传入）----
+// qjs.abis      : 逗号分隔的 ABI 列表
+// qjs.platform  : 原生编译的 ANDROID_PLATFORM（App minSdk 21 时必须与之一致或更低）
+// qjs.ndk       : NDK 版本；qjs.cmake : CMake 版本
+def abiList = ((findProperty('qjs.abis') ?: 'arm64-v8a,armeabi-v7a,x86,x86_64') as String)
+        .split(',').collect { it.trim() }.findAll { !it.isEmpty() }
+def nativePlatform = (findProperty('qjs.platform') ?: 'android-21') as String
+def ndkVer = (System.getenv('QJS_NDK_VERSION') ?: findProperty('qjs.ndk') ?: '27.0.12077973') as String
+def cmakeVer = (System.getenv('QJS_CMAKE_VERSION') ?: findProperty('qjs.cmake') ?: '3.22.1') as String
+
+// 源码不在本模块内，统一指回 wrapper-android，避免两份源码漂移
+def srcMain = file('../../wrapper-android/src/main')
+
+android {
+    namespace 'com.whl.quickjs.android'
+    compileSdk 34
+    ndkVersion ndkVer
+
+    defaultConfig {
+        // 与 box-takan-dev 保持一致：normal / python38 变体为 21
+        minSdk 21
+
+        consumerProguardFiles '../../wrapper-android/consumer-rules.pro'
+
+        ndk {
+            abiFilters.addAll(abiList)
+        }
+
+        externalNativeBuild {
+            cmake {
+                // 关键：不传 CMAKE_TOOLCHAIN_FILE —— AGP 会按 ndkVersion 自动注入。
+                // 原 wrapper-android/build.gradle 里硬编码的 /opt/android-sdk/... 必须在 CI 上消失。
+                arguments '-DQJS_USE_BORINGSSL_SOURCE=ON',
+                        "-DANDROID_PLATFORM=${nativePlatform}",
+                        // 静态链接 libc++，否则 .so 会 DT_NEEDED libc++_shared.so，
+                        // AAR 不带该库时宿主一 loadLibrary 就崩。
+                        '-DANDROID_STL=c++_static',
+                        '-DBUILD_TESTING=OFF'
+                cppFlags '-DIS_ANDROID=TRUE'
+            }
+        }
+    }
+
+    sourceSets {
+        main {
+            java.srcDirs = ["${srcMain}/java"]
+            jni.srcDirs = []          // 禁用旧 ndk-build 探测，只走 CMake
+            jniLibs.srcDirs = []
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            // 复用原 CMakeLists：其 PROJ_ROOT 由自身位置推导（../../..），与本模块位置无关
+            path "${srcMain}/CMakeLists.txt"
+            version cmakeVer
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    buildTypes {
+        release {
+            // library 模块的 minify 不影响 AAR 产物，跳过以省 CI 时间
+            minifyEnabled false
+        }
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}

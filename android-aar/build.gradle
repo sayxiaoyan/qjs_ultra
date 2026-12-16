@@ -1,0 +1,4 @@
+plugins {
+    // AGP 8.5.2 需要 JDK 17（workflow 已 setup-java 17）
+    id 'com.android.library' version '8.5.2' apply false
+}
