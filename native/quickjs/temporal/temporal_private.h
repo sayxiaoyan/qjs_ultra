@@ -8,7 +8,10 @@
 #include "../quickjs.h"
 #include "timezone.h"
 
-/* 128-bit integer type: __int128 on 64-bit, _BitInt(128) on 32-bit */
+/* 128-bit integer type.
+ * clang 在 32 位 ARM 上也定义 __SIZEOF_INT128__，故两侧都用 128 位，精度一致。
+ * 32 位所需的 int128<->double 转换例程 __fixdfti/__floattidf 由
+ * native/cpp/qjs_int128_builtins.c 补入（NDK 32 位 compiler-rt 未提供）。 */
 #ifdef __SIZEOF_INT128__
 typedef __int128 js_int128_t;
 typedef unsigned __int128 js_uint128_t;
