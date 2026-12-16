@@ -525,8 +525,8 @@ static int is_valid_duration_record(JSContext *ctx, const JSDurationData *d)
     values[5] = (double)d->minutes;
     values[6] = (double)d->seconds;
     values[7] = (double)d->milliseconds;
-    values[8] = (double)d->microseconds.int128_value;
-    values[9] = (double)d->nanoseconds.int128_value;
+    values[8] = ti_int128_to_double(d->microseconds.int128_value);
+    values[9] = ti_int128_to_double(d->nanoseconds.int128_value);
 
     for (i = 0; i < DF_UNIT_COUNT; i++) {
         if (values[i] < 0)
@@ -923,8 +923,8 @@ static int df_build_groups(JSContext *ctx, JSDurationFormatData *s,
     values[5] = (double)duration->minutes;
     values[6] = (double)duration->seconds;
     values[7] = (double)duration->milliseconds;
-    values[8] = (double)duration->microseconds.int128_value;
-    values[9] = (double)duration->nanoseconds.int128_value;
+    values[8] = ti_int128_to_double(duration->microseconds.int128_value);
+    values[9] = ti_int128_to_double(duration->nanoseconds.int128_value);
 
     for (i = 0; i < DF_UNIT_COUNT; i++) {
         if (values[i] < 0)
