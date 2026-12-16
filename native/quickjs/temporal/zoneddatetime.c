@@ -2259,6 +2259,11 @@ static JSValue js_zoneddatetime_toString(JSContext *ctx, JSValueConst this_val,
     }
     /* Apply rounding to UTC instant, then compute local time */
     {
+        /* 10^0..10^9；替代 (js_int128_t)pow(10, n)（32 位无 __fixdfti） */
+        static const int64_t ns_pow10[10] = {
+            1LL, 10LL, 100LL, 1000LL, 10000LL, 100000LL,
+            1000000LL, 10000000LL, 100000000LL, 1000000000LL
+        };
         js_int128_t total_ns = ti_timespec_to_ns(&s->ts);
         js_int128_t increment_ns = 1;
         int64_t rounded_sec;
@@ -2276,7 +2281,7 @@ static JSValue js_zoneddatetime_toString(JSContext *ctx, JSValueConst this_val,
         else if (precision_type == 0)
             increment_ns = 1000000000LL;
         else if (precision_type >= 1 && precision_type <= 9)
-            increment_ns = (js_int128_t)pow(10, 9 - precision_type);
+            increment_ns = (js_int128_t)ns_pow10[9 - precision_type];
         if (increment_ns > 1 || precision_type == 0) {
             total_ns = ti_round_to_increment_as_if_positive128(total_ns, increment_ns, rounding_mode);
         }
