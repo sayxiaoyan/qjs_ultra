@@ -38,7 +38,13 @@ public:
     explicit JniEnvGuard(JavaVM *jvm) : jvm_(jvm), env_(nullptr), detach_(false) {
         if (!jvm_) return;
         if (jvm_->GetEnv(reinterpret_cast<void **>(&env_), JNI_VERSION_1_6) == JNI_EDETACHED) {
-            if (jvm_->AttachCurrentThread(reinterpret_cast<void **>(&env_), nullptr) == JNI_OK) {
+#ifdef __ANDROID__
+            // NDK 的 jni.h 声明为 JNIEnv**，桌面 JDK 声明为 void**
+            jint rc = jvm_->AttachCurrentThread(&env_, nullptr);
+#else
+            jint rc = jvm_->AttachCurrentThread(reinterpret_cast<void **>(&env_), nullptr);
+#endif
+            if (rc == JNI_OK) {
                 detach_ = true;
             } else {
                 env_ = nullptr;
