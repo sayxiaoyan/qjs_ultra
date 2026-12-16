@@ -1,0 +1,165 @@
+name: Build QJS Ultra AAR
+
+# 与 build.yaml（Dart 用 libquickjs_bridge.so）相互独立，互不覆盖产物。
+on:
+  workflow_dispatch:
+    inputs:
+      abis:
+        description: '目标 ABI（逗号分隔）'
+        required: false
+        default: 'arm64-v8a,armeabi-v7a,x86,x86_64'
+        type: string
+      platform:
+        description: '原生 ANDROID_PLATFORM（必须 ≥ minSdk 21）'
+        required: false
+        default: 'android-21'
+        type: string
+      releaseTag:
+        description: '可选：填写后把 AAR 附加到该 tag 的 GitHub Release'
+        required: false
+        default: ''
+        type: string
+  push:
+    tags:
+      - 'aar-v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: aar-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NDK_VERSION: 27.0.12077973
+  CMAKE_VERSION: 3.22.1
+
+jobs:
+  build-aar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # BoringSSL 源码编译需要 Go 生成汇编与查询表；缺失会静默回退系统 OpenSSL，
+      # 在 Android 交叉编译下走不通，所以必须在配置阶段前就位。
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: false
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install NDK + CMake
+        run: |
+          set -e
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          [ -d "$SDK" ] || { echo "找不到 Android SDK: $SDK"; exit 1; }
+          sdkmanager "ndk;${NDK_VERSION}" "cmake;${CMAKE_VERSION}" > /dev/null
+          echo "ANDROID_NDK_HOME=$SDK/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Assemble AAR
+        env:
+          QJS_NDK_VERSION: ${{ env.NDK_VERSION }}
+          QJS_CMAKE_VERSION: ${{ env.CMAKE_VERSION }}
+        run: |
+          set -e
+          gradle -p android-aar :quickjs:assembleRelease \
+            -Pqjs.abis="${{ github.event.inputs.abis || 'arm64-v8a,armeabi-v7a,x86,x86_64' }}" \
+            -Pqjs.platform="${{ github.event.inputs.platform || 'android-21' }}" \
+            --no-daemon --stacktrace
+
+      - name: Verify AAR
+        run: |
+          set -e
+          AAR=$(find android-aar/quickjs/build/outputs/aar -name '*.aar' | head -1)
+          [ -n "$AAR" ] || { echo "未找到 AAR 产物"; exit 1; }
+          echo "AAR=$AAR"
+          unzip -l "$AAR"
+
+          READELF="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          mkdir -p verify
+          unzip -o -q "$AAR" 'jni/*' 'classes.jar' 'proguard.txt' -d verify
+
+          fail=0
+          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+            SO="verify/jni/$abi/libquickjs-android-wrapper.so"
+            if [ ! -f "$SO" ]; then
+              echo "::error::缺少 $abi 的 libquickjs-android-wrapper.so"
+              fail=1
+              continue
+            fi
+
+            # 必须静态链接 libc++，否则宿主 loadLibrary 时找不到 libc++_shared.so
+            if "$READELF" -d "$SO" | grep -qi 'libc++_shared'; then
+              echo "::error::$abi 动态依赖 libc++_shared.so"
+              fail=1
+            fi
+
+            # 16KB 页对齐（Android 15+ 要求），LOAD 段 align 需 >= 0x4000
+            ALIGN=$("$READELF" -l "$SO" | awk '/LOAD/{print $NF}' | sort -u | tr '\n' ' ')
+            echo "$abi LOAD align: $ALIGN"
+            echo "$ALIGN" | grep -qiE '0x4000|0x10000' || {
+              echo "::warning::$abi 未检出 16KB 对齐（当前: $ALIGN）"
+            }
+
+            # 只保留引擎符号面，确认没有被业务代码污染
+            "$READELF" -sW "$SO" | grep -q 'JS_' || echo "::warning::$abi 未检出 QuickJS 符号"
+          done
+
+          # classes.jar 必须含引擎入口，且不得混入 App 业务类
+          JAR=verify/classes.jar
+          [ -f "$JAR" ] || { echo "::error::AAR 内缺少 classes.jar"; exit 1; }
+          unzip -l "$JAR" | grep -q 'com/whl/quickjs/wrapper/QuickJSIsolate.class' || {
+            echo "::error::classes.jar 缺少 QuickJSIsolate"; fail=1; }
+          if unzip -l "$JAR" | grep -qE 'com/github/catvod|com/github/tvbox'; then
+            echo "::error::引擎 AAR 混入了 App 业务类（引擎应保持零业务依赖）"
+            fail=1
+          fi
+          unzip -l "$JAR" | grep -q 'com/whl/quickjs/android/QuickJSLoader.class' || {
+            echo "::error::classes.jar 缺少 QuickJSLoader"; fail=1; }
+
+          # 消费方混淆规则必须随 AAR 下发，否则 Release 包 JNI 反射全断
+          grep -q 'com.whl.quickjs' verify/proguard.txt || {
+            echo "::error::proguard.txt 缺少 com.whl.quickjs 保留规则"; fail=1; }
+
+          [ "$fail" -eq 0 ] || { echo "::error::AAR 校验失败"; exit 1; }
+          sha256sum "$AAR" | tee aar-sha256.txt
+
+      - name: Upload AAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: qjs-ultra-aar
+          path: |
+            android-aar/quickjs/build/outputs/aar/*.aar
+            aar-sha256.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach to Release
+        if: ${{ github.event.inputs.releaseTag != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.releaseTag }}
+        run: |
+          set -e
+          AAR=$(find android-aar/quickjs/build/outputs/aar -name '*.aar' | head -1)
+          cp "$AAR" "qjs-ultra-android-${TAG}.aar"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes "QJS Ultra AAR"
+          gh release upload "$TAG" "qjs-ultra-android-${TAG}.aar" aar-sha256.txt --clobber
