@@ -99,6 +99,8 @@ jobs:
           free -h; df -h /home/runner || true
 
       - name: Verify AAR
+        env:
+          ABI_LIST: ${{ github.event.inputs.abis || 'arm64-v8a,armeabi-v7a,x86,x86_64' }}
         run: |
           set -e
           AAR=$(find android-aar/quickjs/build/outputs/aar -name '*.aar' | head -1)
@@ -112,7 +114,8 @@ jobs:
           unzip -o -q "$AAR" 'proguard.txt' -d verify 2>/dev/null || true
 
           fail=0
-          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+          # 只校验本次实际请求的 ABI，避免单架构验证被误判为缺产物
+          for abi in $(echo "$ABI_LIST" | tr ',' ' '); do
             SO="verify/jni/$abi/libquickjs-android-wrapper.so"
             if [ ! -f "$SO" ]; then
               echo "::error::缺少 $abi 的 libquickjs-android-wrapper.so"
@@ -146,6 +149,10 @@ jobs:
             echo "::error::引擎 AAR 混入了 App 业务类（引擎应保持零业务依赖）"
             fail=1
           fi
+          if unzip -l "$JAR" | grep -qE 'com/whl/quickjs/(binding|spider)/'; then
+            echo "::error::classes.jar 含 binding/spider（App 侧包，应被 sourceSets 排除）"
+            fail=1
+          fi
           unzip -l "$JAR" | grep -q 'com/whl/quickjs/android/QuickJSLoader.class' || {
             echo "::error::classes.jar 缺少 QuickJSLoader"; fail=1; }
 
@@ -171,7 +178,8 @@ jobs:
           retention-days: 30
 
       - name: Attach to Release
-        if: ${{ github.event.inputs.releaseTag != '' }}
+        # 手动触发 + 填了 tag 才走；tag push 触发时 github.event.inputs 不存在，须显式判事件
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.releaseTag != '' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.inputs.releaseTag }}
