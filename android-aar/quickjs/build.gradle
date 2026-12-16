@@ -48,6 +48,13 @@ android {
     sourceSets {
         main {
             java.srcDirs = ["${srcMain}/java"]
+            // 引擎面只含 wrapper/（核心）与 android/（loadLibrary 入口）。
+            // binding/ 依赖 androidx.media3 + okhttp3 + jsoup + com.github.catvod.*；
+            // spider/  依赖 com.github.catvod.*。二者属 App 侧代码，若不排除，
+            // assembleRelease 会在 compileReleaseJavaWithJavac 阶段报 package 不存在，
+            // 且会把业务类打进引擎 AAR。
+            java.exclude 'com/whl/quickjs/binding/**'
+            java.exclude 'com/whl/quickjs/spider/**'
             jni.srcDirs = []          // 禁用旧 ndk-build 探测，只走 CMake
             jniLibs.srcDirs = []
         }
