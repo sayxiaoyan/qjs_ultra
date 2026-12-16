@@ -31,8 +31,6 @@ add_subdirectory(${EXT_DIR} ${CMAKE_BINARY_DIR}/qjs_engine EXCLUDE_FROM_ALL)
 set(jni_src
         ${PROJ_ROOT}/native/cpp/quickjs_interrupt.cpp
         ${PROJ_ROOT}/native/cpp/quickjs_isolate_jni.cpp
-        # 32 位 ABI 补齐 compiler-rt 缺失的 __fixdfti / __floattidf（64 位自动空编译）
-        ${PROJ_ROOT}/native/cpp/qjs_int128_builtins.c
         )
 # ---- Android stdout/stderr -> logcat 重定向 ----
 set(android_src
