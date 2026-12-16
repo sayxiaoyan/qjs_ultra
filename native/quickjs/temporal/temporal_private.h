@@ -7,11 +7,12 @@
 
 #include "../quickjs.h"
 #include "timezone.h"
+#include <math.h>
 
 /* 128-bit integer type.
- * clang 在 32 位 ARM 上也定义 __SIZEOF_INT128__，故两侧都用 128 位，精度一致。
- * 32 位所需的 int128<->double 转换例程 __fixdfti/__floattidf 由
- * native/cpp/qjs_int128_builtins.c 补入（NDK 32 位 compiler-rt 未提供）。 */
+ * 两侧都用 128 位（clang 32 位若不给 __SIZEOF_INT128__ 则退回 _BitInt(128)）。
+ * 注意：NDK 的 32 位 compiler-rt 没有 __fixdfti / __floattidf，因此本文件内
+ * 一律不写 (double)int128 或 (int128)double，改用下面两个整数实现。 */
 #ifdef __SIZEOF_INT128__
 typedef __int128 js_int128_t;
 typedef unsigned __int128 js_uint128_t;
@@ -19,6 +20,98 @@ typedef unsigned __int128 js_uint128_t;
 typedef _BitInt(128) js_int128_t;
 typedef unsigned _BitInt(128) js_uint128_t;
 #endif
+
+/* ---- int128 <-> double：纯整数位运算实现 ----
+ * 语义与编译器生成的一致：
+ *   ti_int128_to_double    : 就近偶数舍入（round-to-nearest-even）
+ *   ti_int128_round_to_f64 : 等价于 (js_int128_t)(double)v
+ * 依赖仅两处且都在 32 位库里存在：64 位 -> double 的 __floatdidf、libm 的 ldexp。
+ */
+
+static inline double ti_int128_to_double(js_int128_t v)
+{
+    int neg, bits, s;
+    js_uint128_t u, kept, rem, half;
+    uint64_t hi, lo;
+    double r;
+
+    if (v == 0)
+        return 0.0;
+    neg = (v < 0);
+    /* 取绝对值时避开 -INT128_MIN 溢出 */
+    u = neg ? (js_uint128_t)(-(v + 1)) + (js_uint128_t)1 : (js_uint128_t)v;
+    hi = (uint64_t)(u >> 64);
+    lo = (uint64_t)u;
+    bits = hi ? (128 - __builtin_clzll(hi)) : (lo ? (64 - __builtin_clzll(lo)) : 0);
+    if (bits <= 53) {
+        r = (double)(int64_t)lo;                 /* 53 位以内，精确 */
+    } else {
+        s = bits - 53;
+        kept = u >> s;
+        rem = u - (kept << s);
+        half = (js_uint128_t)1 << (s - 1);
+        if (rem > half || (rem == half && (kept & 1)))
+            kept += 1;                           /* kept 最多 2^53，仍可精确表示 */
+        r = ldexp((double)(int64_t)kept, s);     /* 2 的幂缩放无舍入误差 */
+    }
+    return neg ? -r : r;
+}
+
+static inline js_int128_t ti_int128_round_to_f64(js_int128_t v)
+{
+    int neg, bits, s;
+    js_uint128_t u, kept, rem, half;
+
+    if (v == 0)
+        return 0;
+    neg = (v < 0);
+    u = neg ? (js_uint128_t)(-(v + 1)) + (js_uint128_t)1 : (js_uint128_t)v;
+    {
+        uint64_t hi = (uint64_t)(u >> 64);
+        uint64_t lo = (uint64_t)u;
+        bits = hi ? (128 - __builtin_clzll(hi)) : (lo ? (64 - __builtin_clzll(lo)) : 0);
+    }
+    /* 53 位以内无需取整；128 位只可能是 INT128_MIN，原样返回以免取负溢出 */
+    if (bits <= 53 || bits >= 128)
+        return v;
+    s = bits - 53;
+    kept = u >> s;
+    rem = u - (kept << s);
+    half = (js_uint128_t)1 << (s - 1);
+    if (rem > half || (rem == half && (kept & 1)))
+        kept += 1;
+    u = kept << s;
+    return neg ? -(js_int128_t)u : (js_int128_t)u;
+}
+
+static inline js_int128_t ti_double_to_int128(double d)
+{
+    int neg, e = 0, sh;
+    double a, m;
+    uint64_t mant;
+    js_uint128_t r;
+
+    if (d != d || d == 0.0)
+        return 0;
+    neg = (d < 0.0);
+    a = neg ? -d : d;
+    /* |d| < 1 截断为 0；inf / >= 2^127 越界，保守返回 0（不做 UB 转换） */
+    if (!(a >= 1.0) || !(a < 0x1p127))
+        return 0;
+    m = frexp(a, &e);
+    mant = (uint64_t)(int64_t)ldexp(m, 53);   /* 尾数精确到 53 位 */
+    sh = e - 53;
+    if (sh >= 0) {
+        if (sh >= 128)
+            return 0;
+        r = (js_uint128_t)mant << sh;
+    } else {
+        if (-sh >= 64)
+            return 0;
+        r = (js_uint128_t)(mant >> (-sh));
+    }
+    return neg ? -(js_int128_t)r : (js_int128_t)r;
+}
 
 /* Temporal limits */
 #define INSTANT_MAX_SECS 8640000000000LL
