@@ -65,7 +65,9 @@ jobs:
           set -e
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           [ -d "$SDK" ] || { echo "找不到 Android SDK: $SDK"; exit 1; }
-          sdkmanager "ndk;${NDK_VERSION}" "cmake;${CMAKE_VERSION}" > /dev/null
+          # 显式装 platform/build-tools：AGP 8 依赖 compileSdk 34 的平台 jar
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" \
+                     "ndk;${NDK_VERSION}" "cmake;${CMAKE_VERSION}" > /dev/null
           echo "ANDROID_NDK_HOME=$SDK/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
 
@@ -75,15 +77,26 @@ jobs:
           gradle-version: '8.7'
 
       - name: Assemble AAR
-        env:
-          QJS_NDK_VERSION: ${{ env.NDK_VERSION }}
-          QJS_CMAKE_VERSION: ${{ env.CMAKE_VERSION }}
         run: |
-          set -e
+          set -o pipefail
+          # --console=plain：让 ninja 原始输出（含 FAILED:/error:）不被 Gradle 的 C/C++ 前缀加工吞掉
           gradle -p android-aar :quickjs:assembleRelease \
             -Pqjs.abis="${{ github.event.inputs.abis || 'arm64-v8a,armeabi-v7a,x86,x86_64' }}" \
             -Pqjs.platform="${{ github.event.inputs.platform || 'android-21' }}" \
-            --no-daemon --stacktrace
+            -Pqjs.ndk="$NDK_VERSION" \
+            -Pqjs.cmake="$CMAKE_VERSION" \
+            --no-daemon --console=plain --stacktrace 2>&1 | tee /tmp/build.log
+
+      - name: Show failure digest
+        if: failure()
+        run: |
+          echo "===== 根因片段 ====="
+          grep -nE 'FAILED:|error:|fatal error|What went wrong|Execution failed for task|Killed|No space left|OutOfMemoryError|ninja: build stopped|Caused by' \
+            -A4 /tmp/build.log | tail -100 || echo "（未匹配到关键词，打印末 60 行）"
+          echo "===== 末 60 行 ====="
+          tail -60 /tmp/build.log || true
+          echo "===== 资源概况 ====="
+          free -h; df -h /home/runner || true
 
       - name: Verify AAR
         run: |
@@ -95,7 +108,8 @@ jobs:
 
           READELF="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           mkdir -p verify
-          unzip -o -q "$AAR" 'jni/*' 'classes.jar' 'proguard.txt' -d verify
+          unzip -o -q "$AAR" 'jni/*' 'classes.jar' -d verify
+          unzip -o -q "$AAR" 'proguard.txt' -d verify 2>/dev/null || true
 
           fail=0
           for abi in arm64-v8a armeabi-v7a x86 x86_64; do
@@ -136,8 +150,12 @@ jobs:
             echo "::error::classes.jar 缺少 QuickJSLoader"; fail=1; }
 
           # 消费方混淆规则必须随 AAR 下发，否则 Release 包 JNI 反射全断
-          grep -q 'com.whl.quickjs' verify/proguard.txt || {
-            echo "::error::proguard.txt 缺少 com.whl.quickjs 保留规则"; fail=1; }
+          if [ -f verify/proguard.txt ] && grep -q 'com.whl.quickjs' verify/proguard.txt; then
+            echo "proguard.txt 保留规则: OK"
+          else
+            echo "::error::AAR 内缺少 com.whl.quickjs 保留规则（检查 consumerProguardFiles 路径）"
+            fail=1
+          fi
 
           [ "$fail" -eq 0 ] || { echo "::error::AAR 校验失败"; exit 1; }
           sha256sum "$AAR" | tee aar-sha256.txt
