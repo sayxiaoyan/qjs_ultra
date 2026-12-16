@@ -1092,7 +1092,7 @@ static int js_value_to_int128(JSContext *ctx, JSValueConst val, js_int128_t *res
             JS_ThrowRangeError(ctx, "value must be an integer");
             return -1;
         }
-        *res = (js_int128_t)d;
+        *res = ti_double_to_int128(d);   /* 不写 (js_int128_t)d：32 位无 __fixdfti */
         return 0;
     }
 }
