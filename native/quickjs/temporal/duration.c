@@ -30,8 +30,9 @@ static const JSClassDef js_duration_class = {
 static void duration_round_fields_to_float64(JSDurationData *d)
 {
     d->milliseconds = (int64_t)(double)d->milliseconds;
-    d->microseconds.int128_value = (js_int128_t)(double)d->microseconds.int128_value;
-    d->nanoseconds.int128_value = (js_int128_t)(double)d->nanoseconds.int128_value;
+    /* 不写 (js_int128_t)(double)x：32 位无 __fixdfti / __floattidf */
+    d->microseconds.int128_value = ti_int128_round_to_f64(d->microseconds.int128_value);
+    d->nanoseconds.int128_value = ti_int128_round_to_f64(d->nanoseconds.int128_value);
 }
 
 static TIUnit duration_get_largest_unit(const JSDurationData *d)
@@ -116,7 +117,7 @@ static int to_integer_if_integral128(JSContext *ctx, JSValueConst val, js_int128
         JS_ThrowRangeError(ctx, "value out of range");
         return -1;
     }
-    *pres = (js_int128_t)d;
+    *pres = ti_double_to_int128(d);
     return 0;
 }
 
@@ -269,7 +270,7 @@ static void distribute_fractional_time(double hours, double minutes, double seco
     microseconds += frac;
     
     out->microseconds.int128_value = (int64_t)floor(microseconds);
-    frac = (microseconds - (double)out->microseconds.int128_value) * 1000;
+    frac = (microseconds - ti_int128_to_double(out->microseconds.int128_value)) * 1000;
     nanoseconds += frac;
     
     /* Final nanoseconds rounded with halfExpand */
@@ -719,7 +720,7 @@ static JSValue js_duration_get_microseconds(JSContext *ctx, JSValueConst this_va
     JSDurationData *s = JS_GetOpaque2(ctx, this_val, js_duration_class_id);
     if (!s)
         return JS_EXCEPTION;
-    return JS_NewFloat64(ctx, (double)s->microseconds.int128_value);
+    return JS_NewFloat64(ctx, ti_int128_to_double(s->microseconds.int128_value));
 }
 
 static JSValue js_duration_get_nanoseconds(JSContext *ctx, JSValueConst this_val)
@@ -727,7 +728,7 @@ static JSValue js_duration_get_nanoseconds(JSContext *ctx, JSValueConst this_val
     JSDurationData *s = JS_GetOpaque2(ctx, this_val, js_duration_class_id);
     if (!s)
         return JS_EXCEPTION;
-    return JS_NewFloat64(ctx, (double)s->nanoseconds.int128_value);
+    return JS_NewFloat64(ctx, ti_int128_to_double(s->nanoseconds.int128_value));
 }
 
 static JSValue js_duration_get_blank(JSContext *ctx, JSValueConst this_val)
@@ -1938,7 +1939,7 @@ static JSValue js_duration_total(JSContext *ctx, JSValueConst this_val,
             } else if (unit_enum == TI_UNIT_MICROSECOND) {
                 total = duration_total_div(zdt_total_ns, 1000ULL);
             } else if (unit_enum == TI_UNIT_NANOSECOND) {
-                total = (double)zdt_total_ns;
+                total = ti_int128_to_double(zdt_total_ns);
             } else {
                 JS_FreeValue(ctx, relativeTo_val);
                 return JS_ThrowRangeError(ctx, "unit out of range");
@@ -2058,7 +2059,7 @@ static JSValue js_duration_total(JSContext *ctx, JSValueConst this_val,
         } else if (unit_enum == TI_UNIT_MICROSECOND) {
             total = duration_total_div(total_ns, 1000ULL);
         } else if (unit_enum == TI_UNIT_NANOSECOND) {
-            total = (double)total_ns;
+            total = ti_int128_to_double(total_ns);
         } else {
             /* Not a fixed-length time unit, fall through to calendar unit checks */
             goto calendar_units;
