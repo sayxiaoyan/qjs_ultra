@@ -76,6 +76,7 @@ public final class SafeClassRegistry {
     private static final Set<String> DEFAULT_BLOCKED_PREFIXES = unmodifiableSetOf(
             "java.lang.reflect.",
             "java.lang.invoke.",
+            "java.lang.management.",   // JVM 管理 MBean 自举面（Android 无此包，仅桌面生效）
             "javax.script.",
             "javax.naming.",
             "java.rmi.",
@@ -125,16 +126,33 @@ public final class SafeClassRegistry {
         s.add(ClassLoader.class);
         s.add(java.lang.reflect.Member.class);          // Method/Field/Constructor
         s.add(java.lang.reflect.AccessibleObject.class);
-        s.add(java.lang.reflect.Parameter.class);
-        s.add(java.lang.invoke.MethodHandle.class);
-        s.add(java.lang.invoke.VarHandle.class);
-        s.add(java.lang.invoke.MethodHandles.Lookup.class);
+        // 以下类型在低版本 Android 上不存在：java.lang.reflect.Parameter /
+        // java.lang.invoke.* 为 API 26（VarHandle 为 API 28），java.lang.management
+        // 整个包在 Android 上从未提供。类字面量会编成 ldc，在 <clinit> 内解析失败，
+        // 首次表现为 ExceptionInInitializerError（cause 为 NoClassDefFoundError），
+        // 之后为 NoClassDefFoundError: Could not initialize class，引擎再也起不来。
+        // 故改为按名解析、缺失即跳过。封锁意图不丢：前者由 DEFAULT_BLOCKED_PREFIXES
+        // 的 java.lang.reflect. / java.lang.invoke. / java.lang.management. 兜住，
+        // 且脚本本就拿不到不存在的类。
+        addIfPresent(s, "java.lang.reflect.Parameter");
+        addIfPresent(s, "java.lang.invoke.MethodHandle");
+        addIfPresent(s, "java.lang.invoke.VarHandle");
+        addIfPresent(s, "java.lang.invoke.MethodHandles$Lookup");
         s.add(Process.class);
         s.add(ProcessBuilder.class);
         s.add(Runtime.class);
-        s.add(java.lang.management.ManagementFactory.class); // JVM 管理 MBean 自举面
-        try { s.add(Class.forName("sun.misc.Unsafe")); } catch (Throwable ignored) {}
+        addIfPresent(s, "java.lang.management.ManagementFactory"); // Android 无此包 → 跳过
+        addIfPresent(s, "sun.misc.Unsafe");
         return Collections.unmodifiableSet(s);
+    }
+
+    /** 按名解析封锁类型：运行环境未提供该类型时跳过，不阻断引擎初始化。 */
+    private static void addIfPresent(Set<Class<?>> set, String className) {
+        try {
+            set.add(Class.forName(className, false, SafeClassRegistry.class.getClassLoader()));
+        } catch (Throwable ignored) {
+            // 旧 Android 缺该类属预期情况
+        }
     }
 
     /* ---------- 实例状态 ---------- */
